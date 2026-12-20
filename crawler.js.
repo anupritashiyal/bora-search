@@ -1,0 +1,89 @@
+
+const Database = require("better-sqlite3");
+const robotsParser = require("robots-parser");
+
+const db = new Database("bora.db");
+
+db.exec(`
+CREATE VIRTUAL TABLE IF NOT EXISTS pages
+USING fts5(url UNINDEXED, title, description, content);
+`);
+
+const save = db.prepare(`
+INSERT INTO pages (url, title, description, content)
+VALUES (?, ?, ?, ?)
+`);
+
+async function crawl(url) {
+  try {
+    const address = new URL(url);
+
+    if (!["http:", "https:"].includes(address.protocol)) return;
+
+    const robotsUrl = address.origin + "/robots.txt";
+    const robotsResponse = await fetch(robotsUrl);
+    const robotsText = robotsResponse.ok
+      ? await robotsResponse.text()
+      : "";
+
+    const robots = robotsParser(robotsUrl, robotsText);
+
+    if (robots.isAllowed(url, "BORA-Bot") === false) {
+      console.log("Blocked by robots.txt:", url);
+      return;
+    }
+
+    const response = await fetch(url, {
+      headers: {
+        "User-Agent": "BORA-Bot/1.0"
+      },
+      signal: AbortSignal.timeout(10000)
+    });
+
+    if (!response.ok) return;
+
+    const html = await response.text();
+
+    const title =
+      (html.match(/<title[^>]*>(.*?)<\/title>/is) || [])[1] || url;
+
+    const description =
+      (html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)/i) || [])[1] || "";
+
+    const content = html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .slice(0, 30000);
+
+    save.run(
+      url,
+      title.replace(/<[^>]+>/g, "").trim(),
+      description,
+      content
+    );
+
+    console.log("BORA indexed:", url);
+
+  } catch (error) {
+    console.log("Could not crawl:", url, error.message);
+  }
+}
+
+async function start() {
+  const websites = [
+    "https://www.nasa.gov/",
+    "https://www.britannica.com/",
+    "https://www.mozilla.org/"
+  ];
+
+  for (const website of websites) {
+    await crawl(website);
+  }
+
+  db.close();
+  console.log("BORA crawling finished.");
+}
+
+start();
